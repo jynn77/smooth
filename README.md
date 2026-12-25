@@ -10,9 +10,9 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 > **State: 0.4, early.** It runs, and it is careful with your taskbar, but it has been used on very few computers so
 > far. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
-## 本地分支改动（`local`）
+## 本 fork 的改动
 
-本仓库是 [fursonek/smooth](https://github.com/fursonek/smooth) 的个人自用 fork，**未向上游提交 PR**。`local` 分支基于上游 0.4.1 + 上游多语言方案（PR #38），在其之上叠加下列改动；`upstream` 远端指向原仓库，便于后续 `git fetch upstream` 跟进上游功能。
+本仓库是 [fursonek/smooth](https://github.com/fursonek/smooth) 的个人自用 fork，**未向上游提交 PR**。`main` 分支基于上游 0.4.1 + 上游多语言方案（PR #38），在其之上叠加下列改动；`upstream` 远端指向原仓库，便于后续 `git fetch upstream` 跟进上游功能。
 
 ### 新增功能与交互
 
@@ -102,7 +102,7 @@ and values for screen readers, and no movement when Windows is told to show no a
 | <kbd>Win</kbd> | Start and search |
 | <kbd>Win</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | that app on the bar; with <kbd>Shift</kbd> a new window |
 | <kbd>Win</kbd>+<kbd>A</kbd> | quick settings |
-| <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu（本 fork 的 `local` 分支改为聚焦托盘胶囊，可单独关闭，见上文） |
+| <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu（本 fork 改为聚焦托盘胶囊，可单独关闭，见上文） |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
 | middle click on an app | new window |
