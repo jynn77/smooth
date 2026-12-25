@@ -180,6 +180,39 @@ pub fn front(h: isize) {
     }
 }
 
+/// Visible top-level windows of `target`: handle, visible, minimized, main window.
+pub fn pid_windows(target: u32) -> Vec<(isize, bool, bool, bool)> {
+    struct Arg {
+        target: u32,
+        out: Vec<(isize, bool, bool, bool)>,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        unsafe {
+            let a = &mut *(l.0 as *mut Arg);
+            if pid(h) == a.target && IsWindowVisible(h).as_bool() {
+                a.out.push((id(h), true, IsIconic(h).as_bool(), on_taskbar(h)));
+            }
+            BOOL(1)
+        }
+    }
+    let mut a = Arg { target, out: vec![] };
+    unsafe { let _ = EnumWindows(Some(each), LPARAM(&mut a as *mut Arg as isize)); }
+    a.out
+}
+/// Show or hide the program's main window when the native tray click did nothing.
+pub fn toggle_pid(target: u32, before: &[(isize, bool, bool, bool)]) {
+    let now = pid_windows(target);
+    if now.iter().any(|w| !before.contains(w)) {
+        return;
+    }
+    if before.iter().any(|(_, _, iconic, main)| *main && !iconic) {
+        for &(h, _, _, main) in before {
+            if main { let _ = unsafe { ShowWindowAsync(hwnd(h), SW_MINIMIZE) }; }
+        }
+    } else if let Some(&(h, _, _, _)) = before.iter().find(|w| w.3) {
+        activate(h);
+    }
+}
 /// Let whoever wants to come to the front, as far as this is ours to give.
 pub fn let_forward() {
     unsafe {

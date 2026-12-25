@@ -30,6 +30,32 @@ impl Icon {
     pub fn of_windows(&self) -> bool {
         (0x7820_AE73..=0x7820_AE76).contains(&(self.guid as u32))
     }
+    /// A stable identity for remembering which icons are pinned to the bar.
+    pub fn key(&self) -> String {
+        if self.guid != 0 {
+            return format!("g:{:032x}", self.guid);
+        }
+        let exe = crate::util::process_path(owner_pid(self)).unwrap_or_default();
+        let exe = exe.rsplit('\\').next().unwrap_or(&exe).to_lowercase();
+        if !exe.is_empty() {
+            return format!("p:{}:{}", exe, self.uid);
+        }
+        format!("h:{:x}:{}", self.hwnd as u32, self.uid)
+    }
+    /// A made-up icon for `--render`.
+    pub fn sample(uid: u32, tip: &str, hidden: bool, rgb: (u8, u8, u8)) -> Icon {
+        let bgra = (0..20 * 20).flat_map(|_| [rgb.2, rgb.1, rgb.0, 255]).collect();
+        Icon {
+            hwnd: 1,
+            uid,
+            guid: 0,
+            tip: tip.into(),
+            image: Some(std::sync::Arc::new(Pixels { w: 20, h: 20, bgra })),
+            hidden,
+            callback: 0,
+            version: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

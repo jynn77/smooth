@@ -38,6 +38,8 @@ pub enum Grab {
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
+    /// A tray icon dragged between the hidden and shown zones.
+    Tray(usize, isize, Slot),
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
@@ -45,6 +47,7 @@ pub enum Grab {
 
 /// Pointer travel that turns a click into a drag.
 const APP_DRAG: f32 = 5.0;
+const TRAY_DRAG: f32 = 6.0;
 const ISLAND_DRAG: f32 = 9.0;
 const TAKE_DRAG: f32 = 6.0;
 /// A click on a preview may be a hurried one.
@@ -94,6 +97,7 @@ impl App {
     }
     fn moved(&mut self, h: isize, x: i32, y: i32) {
         let Some(n) = self.index(h) else { return };
+        self.arm_panel_idle();
         self.last = (self.screens[n].m.x + x, self.screens[n].m.y + y);
         if matches!(self.grab, Grab::Window) {
             return self.haul();
@@ -127,6 +131,15 @@ impl App {
                         self.feel(n, Slot::Bar(Island::Apps), place, None);
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
+                    }
+                    (Slot::Bar(Island::Tray) | Slot::Pop, Some(key)) if far > TRAY_DRAG && key.starts_with("tray:") => {
+                        if let Ok(i) = key[5..].parse::<usize>() {
+                            let (place, slot) = (*place, *slot);
+                            self.hide_tip();
+                            self.feel(n, slot, place, None);
+                            self.grab = Grab::Tray(i, h, slot);
+                            self.drag_tray(n, i, x, y, slot);
+                        }
                     }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
                         let i = *i;
@@ -162,6 +175,10 @@ impl App {
                 self.place_caret(n, slot, f, x, true);
             }
             Grab::App(..) => self.drag_app(n, x),
+            Grab::Tray(i, _, slot) => {
+                let (i, slot) = (*i, *slot);
+                self.drag_tray(n, i, x, y, slot);
+            }
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
@@ -326,6 +343,7 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, x: i32, y: i32) {
         let Some(n) = self.index(h) else { return };
+        self.arm_panel_idle();
         if matches!(self.grab, Grab::Window) {
             // Any other button means "never mind".
             win::capture(None);
@@ -340,6 +358,12 @@ impl App {
             self.close_menu();
             // The menu was in the way of whatever is under it: this click only closed it.
             return;
+        }
+        if self.st.language_grid.target() > 0.0 {
+            let action = hit.and_then(|(slot, place)| self.screens[n].spot(slot, place?)).map(|(spot, _)| &spot.act);
+            if !matches!(action, Some(Act::Language(_))) {
+                return self.act(Act::Language(None), self.keyboard());
+            }
         }
         let Some((slot, place)) = hit else { return };
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
@@ -452,6 +476,13 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
+            Grab::Tray(i, win, slot) => {
+                let show = self.st.tray_drag.take().is_some_and(|d| d.show);
+                self.dirty |= topic::VIEW;
+                if win == h {
+                    self.pin_tray(n, i, show, x, y, slot);
+                }
+            }
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
@@ -479,6 +510,10 @@ impl App {
                 if let Some(n) = self.index(win) {
                     self.drop_app(n, &id);
                 }
+            }
+            Grab::Tray(..) => {
+                self.st.tray_drag = None;
+                self.dirty |= topic::VIEW;
             }
             Grab::Island(..) => {
                 self.shown.held = None;
@@ -564,6 +599,54 @@ impl App {
         if pins != self.st.pins() {
             self.set(|c| c.bar.pins = Some(pins));
         }
+    }
+    fn drag_tray(&mut self, n: usize, i: usize, x: f32, y: f32, slot: Slot) {
+        let Some(s) = self.screens[n].surface(slot) else { return };
+        let r = s.rect;
+        let popup = matches!(s.what, What::Tray);
+        let show = !popup || y - r.y > crate::views::bar::tray_area_mid(&self.st);
+        self.st.tray_drag = Some(TrayDrag { icon: i, x: x - r.x, y: y - r.y, show, popup });
+        self.dirty |= topic::VIEW;
+    }
+    /// Where in the target zone's order the dragged icon should land.
+    fn tray_drop_index(&self, n: usize, slot: Slot, x: f32, y: f32, show: bool, exclude: usize) -> usize {
+        let Some(s) = self.screens[n].surface(slot) else { return 0 };
+        let popup = matches!(s.what, What::Tray);
+        let mid = crate::views::bar::tray_area_mid(&self.st);
+        let top = if popup { if show { s.rect.y + mid } else { s.rect.y + 52.0 } } else { s.rect.y };
+        let cell = if popup { 44.0 } else { 34.0 };
+        let mut cells: Vec<(usize, usize, f32)> = s.page.out.spots.iter().filter_map(|p| {
+            let key = p.drag.as_ref()?;
+            if !key.starts_with("tray:") { return None; }
+            let i = key[5..].parse::<usize>().ok()?;
+            if i == exclude { return None; }
+            let r = p.r.offset(s.rect.x, s.rect.y);
+            if popup && (r.cy() - s.rect.y > mid) != show { return None; }
+            let row = ((r.cy() - top) / cell).floor().max(0.0) as usize;
+            Some((row, i, r.cx()))
+        }).collect();
+        cells.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.total_cmp(&b.2)));
+        let row = ((y - top) / cell).floor().max(0.0) as usize;
+        let col = cells.iter().filter(|c| c.0 == row && c.2 < x).count();
+        let before = cells.iter().filter(|c| c.0 < row).count();
+        (before + col).min(cells.len())
+    }
+    fn pin_tray(&mut self, n: usize, i: usize, show: bool, x: f32, y: f32, slot: Slot) {
+        let Some(key) = self.st.tray.get(i).map(|t| t.key()) else { return };
+        let at = self.tray_drop_index(n, slot, x, y, show, i);
+        let (shown, hidden) = crate::views::bar::tray_fold(&self.st);
+        let mut skeys: Vec<String> = shown.iter().filter_map(|&j| self.st.tray.get(j).map(|t| t.key())).collect();
+        let mut hkeys: Vec<String> = hidden.iter().filter_map(|&j| self.st.tray.get(j).map(|t| t.key())).collect();
+        skeys.retain(|k| k != &key);
+        hkeys.retain(|k| k != &key);
+        let list = if show { &mut skeys } else { &mut hkeys };
+        list.insert(at.min(list.len()), key);
+        let mut order = skeys.clone();
+        order.extend(hkeys);
+        self.set(|c| {
+            c.bar.tray_pinned = Some(skeys);
+            c.bar.tray_order = Some(order);
+        });
     }
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
@@ -679,6 +762,7 @@ impl App {
         self.st.drafts[&f].text != before
     }
     pub fn typed(&mut self, c: char) {
+        self.arm_panel_idle();
         if c.is_control() || win::held(VK_CONTROL) && !win::held(VK_MENU) {
             return;
         }
@@ -712,6 +796,7 @@ impl App {
     // The keyboard.
 
     fn key_down(&mut self, k: u16) {
+        self.arm_panel_idle();
         let k = VIRTUAL_KEY(k);
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
@@ -721,6 +806,7 @@ impl App {
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if self.st.language_grid.target() > 0.0 => return self.act(Act::Language(None), self.keyboard()),
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
@@ -804,6 +890,12 @@ impl App {
         let all = s.page.order();
         if all.is_empty() {
             return;
+        }
+        if self.focus.is_none() && self.st.language_grid.target() > 0.0 {
+            let current = self.st.cfg.general.language;
+            if let Some(place) = all.iter().find(|p| matches!(s.page.spot(**p).map(|s| &s.act), Some(Act::Language(Some(lang))) if *lang == current)) {
+                return self.focus_on(n, slot, *place);
+            }
         }
         let now = self.focus.filter(|f| f.1 == slot).and_then(|f| all.iter().position(|p| *p == f.2));
         let next = match now {
@@ -892,7 +984,10 @@ impl App {
     }
     /// After repainting: places have new numbers or are gone, and pages may be new.
     pub fn check_focus(&mut self) {
-        if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
+        if std::mem::take(&mut self.focus_tray)
+            && matches!(self.panel(), Some(What::Tray | What::Quick(Quick::Main)))
+            && self.shown.menu.is_none()
+        {
             if let Some((n, slot)) = self.front() {
                 let p = self.screens[n].surface(slot).and_then(|s| first_tray(s.page.order().into_iter().filter_map(|p| Some((p, &s.page.spot(p)?.act)))));
                 if let Some(p) = p {
@@ -950,8 +1045,8 @@ impl App {
             Key::Clips => toggle(self, What::Clips),
             Key::Quick => toggle(self, What::Quick(Quick::Main)),
             Key::Tray => {
-                self.open(What::Quick(Quick::Main), Some(self.here()), None);
-                // The icons only have places once Quick settings has been painted.
+                toggle(self, What::Tray);
+                // The icons only have places once the tray area has been painted.
                 self.focus_tray = true;
             }
             Key::App(n, new) => {
@@ -1079,6 +1174,7 @@ impl App {
     fn keep_open(&mut self, h: isize) {
         self.soft = false;
         self.cancel(Tick::Unhover);
+        self.arm_panel_idle();
         if !self.run.hands_off {
             win::focus(h);
         }

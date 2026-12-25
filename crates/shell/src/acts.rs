@@ -54,6 +54,19 @@ impl App {
                 }
             }
             Act::Close => self.close(true),
+            Act::Language(choice) => {
+                self.set_field(None);
+                let open = choice.is_none() && self.st.language_grid.target() == 0.0;
+                let spring = if open { self.motion.panel() } else { self.motion.retreat() };
+                self.st.language_grid.go(Instant::now(), if open { 1.0 } else { 0.0 }, spring);
+                self.show_focus(None);
+                // Fade the old highlight in place while the new caption folds into the button.
+                self.st.closing_language = choice.map(|_| self.st.cfg.general.language);
+                if let Some(lang) = choice {
+                    self.set(|cfg| cfg.general.language = lang);
+                }
+                self.dirty |= topic::VIEW;
+            }
 
             Act::App(id) => self.app(&id),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
@@ -311,8 +324,14 @@ impl App {
 
             Act::Tray(i) => {
                 let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());
-                if !again {
+                if again {
+                    self.tray_fallback = None;
+                } else {
                     self.tray_click = Some((i, Instant::now()));
+                    self.tray_fallback = self.st.tray.get(i).map(|t| {
+                        let p = tray::owner_pid(t);
+                        (p, wins::pid_windows(p))
+                    });
                     self.later(Tick::TrayClick, tray::double_click_time().as_millis() as u64);
                 }
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });

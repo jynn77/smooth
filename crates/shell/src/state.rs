@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    /// Date and time panel: timer and calendar.
+    Clock,
     Start,
     Code,
     /// What was copied, to choose from.
@@ -35,6 +37,8 @@ pub enum What {
     Update,
     Switcher,
     Quick(Quick),
+    /// Hidden notification-area icons, opened from the tray capsule.
+    Tray,
     Widget(Island),
     Weather,
     /// The windows of one app.
@@ -141,6 +145,7 @@ pub type Change = Rc<dyn Fn(&mut Config)>;
 pub enum Act {
     None,
     Open(What),
+    Language(Option<smooth_core::config::Lang>),
     Toggle(What),
     Close,
     App(String),
@@ -329,6 +334,17 @@ pub enum Pill {
     Idle,
 }
 
+/// An icon held while dragging the tray area or the capsule.
+#[derive(Clone, Copy)]
+pub struct TrayDrag {
+    pub icon: usize,
+    pub x: f32,
+    pub y: f32,
+    pub show: bool,
+    /// True when the drag started in the tray popup, false in the bar capsule.
+    pub popup: bool,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -379,6 +395,8 @@ pub struct State {
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
+    /// An icon held in the tray area: its index, pointer position in the popup, and target zone.
+    pub tray_drag: Option<TrayDrag>,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -401,6 +419,9 @@ pub struct State {
     pub day: Date,
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
+    pub language_grid: smooth_motion::Animated,
+    pub language_expansion: f32,
+    pub closing_language: Option<smooth_core::config::Lang>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
@@ -461,6 +482,7 @@ impl State {
             shot: None,
             volume_until: None,
             tray: vec![],
+            tray_drag: None,
             weather: None,
             towns: vec![],
             events: vec![],
@@ -480,6 +502,9 @@ impl State {
             day: Date::of(now),
             month: false,
             drafts: Default::default(),
+            language_grid: smooth_motion::Animated::new(0.0),
+            language_expansion: 0.0,
+            closing_language: None,
             field: None,
             results: vec![],
             clips: vec![],
@@ -618,7 +643,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En });
         let d = Date::new(2026, 12, 24);
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {

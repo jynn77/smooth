@@ -3,6 +3,7 @@ use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::NetworkManagement::Ndis::TUNNEL_TYPE_NONE;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::ProcessStatus::*;
@@ -126,16 +127,28 @@ impl Sampler {
 
 fn traffic() -> (u64, u64) {
     unsafe {
-        // Only the interface that leads to the internet; virtual ones would count twice.
-        let mut i = 0u32;
-        if GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut i) != 0 {
+        // TUN/VPN adapters (mihomo, Tailscale …) often hold the default route and report
+        // symmetric byte counters, which would show the same speed up and down. Walk the
+        // interface table and take the busiest real adapter instead.
+        let mut table = std::ptr::null_mut();
+        if GetIfTable2(&mut table) != WIN32_ERROR(0) || table.is_null() {
             return (0, 0);
         }
-        let mut row = MIB_IF_ROW2 { InterfaceIndex: i, ..Default::default() };
-        if GetIfEntry2(&mut row).is_err() {
-            return (0, 0);
-        }
-        (row.InOctets, row.OutOctets)
+        let head = &*table;
+        let out = if head.NumEntries > 0 {
+            // Only hardware links: TUN adapters (mihomo, Tailscale …) show up as
+            // IF_TYPE_PROP_VIRTUAL (53) with mirrored counters and would spoil the reading.
+            const REAL: [u32; 3] = [MIB_IF_TYPE_ETHERNET, MIB_IF_TYPE_PPP, IF_TYPE_IEEE80211];
+            let rows = std::slice::from_raw_parts(head.Table.as_ptr(), head.NumEntries as usize);
+            rows.iter()
+                .filter(|r| r.TunnelType == TUNNEL_TYPE_NONE && REAL.contains(&r.Type))
+                .max_by_key(|r| r.InOctets.saturating_add(r.OutOctets))
+                .map_or((0, 0), |r| (r.InOctets, r.OutOctets))
+        } else {
+            (0, 0)
+        };
+        FreeMibTable(table.cast());
+        out
     }
 }
 

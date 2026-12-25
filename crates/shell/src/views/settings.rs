@@ -3,6 +3,7 @@ use super::bar::{limit, utc};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
+use smooth_compose::Align;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
@@ -14,6 +15,25 @@ use std::rc::Rc;
 pub const W: f32 = 880.0;
 pub const H: f32 = 620.0;
 const NAV: f32 = 216.0;
+const SECTION: f32 = 36.0;
+const COLUMNS: usize = 3;
+const GAP: f32 = 3.0;
+const ROWS: usize = (Lang::ALL.len() - 1).div_ceil(COLUMNS) + 1;
+const CELL: f32 = 34.0;
+const GRID_GROWTH: f32 = (ROWS - 1) as f32 * (CELL + GAP);
+const EXTRA: f32 = GRID_GROWTH + GAP;
+
+// Leave room for spring overshoot without resizing the surface every frame.
+pub const LANGUAGE_TILE: f32 = SECTION + 50.0 + EXTRA * 1.1;
+
+/// Split after the animated setting. Everything below it moves as one strip.
+pub fn language_end(st: &State, scale: f32) -> f32 {
+    SECTION + language_height(st, scale)
+}
+
+fn language_height(st: &State, scale: f32) -> f32 {
+    50.0 + (EXTRA * st.language_expansion.max(0.0) * scale).round() / scale
+}
 
 fn page(p: Page) -> (char, &'static str) {
     match p {
@@ -87,29 +107,142 @@ type Pick<'x> = (&'x str, bool, Change);
 
 impl List<'_, '_, '_> {
     fn section(&mut self, s: &str) {
-        self.a.cut_top(8.0);
-        let r = self.a.cut_top(28.0);
+        let r = self.a.cut_top(SECTION).cut_bottom(28.0);
         if !self.dry {
             self.ui.text(s, r.inset(4.0, 0.0), 12.5, 600, self.ui.c.dim);
         }
     }
     /// The frame of one setting, with a control of width `ctl`; returns the place for it.
     fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
+        let w = (self.a.w - 46.0 - ctl).max(1.0);
+        let wrap = !sub.is_empty() && self.ui.p.measure(sub, 12.0, 400) > w;
+        let height = if sub.is_empty() {
+            50.0
+        } else if wrap {
+            44.0 + self.ui.p.height(sub, 12.0, 400, w).ceil()
+        } else {
+            62.0
+        };
+        let r = self.a.cut_top(height).inset(0.0, 3.0);
         if self.dry {
             return None;
         }
         let c = self.ui.c;
         self.ui.p.fill(r, 14.0, c.card);
         let q = r.inset(16.0, 0.0);
-        let w = q.w - ctl - 14.0;
         if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
         } else {
             self.ui.text(title, rect(q.x, q.y + 9.0, w, 20.0), 13.5, 400, c.text);
-            self.ui.text(sub, rect(q.x, q.y + 29.0, w, 18.0), 12.0, 400, c.faint);
+            let detail = rect(q.x, q.y + 29.0, w, height - 44.0);
+            if wrap {
+                self.ui.para(sub, detail, 12.0, c.faint);
+            } else {
+                self.ui.text(sub, detail, 12.0, 400, c.faint);
+            }
         }
         Some(q)
+    }
+    fn language(&mut self) {
+        const CLOSED: f32 = 132.0;
+        let st = self.ui.st;
+        let open = st.language_grid.target() > 0.0;
+        let t = st.language_expansion.max(0.0);
+        if self.dry {
+            self.a.cut_top(if open || t > 0.0 { 50.0 + EXTRA } else { 50.0 });
+            return;
+        }
+        // Grow the card around the first row so the caption stays on its original baseline.
+        let pad = GAP * t;
+        let mut row = self.a.cut_top(language_height(st, self.ui.p.scale)).inset(0.0, 3.0);
+        row.y -= pad;
+        row.h += pad;
+        let ui = &mut self.ui;
+        let c = ui.c;
+        ui.p.fill(row, 14.0, c.card);
+        let mut area = row.inset(16.0, 5.0);
+        let current = st.cfg.general.language;
+        let auto = st.look.language.locale().auto;
+        let name = |lang: Lang| if lang == Lang::Auto { auto } else { lang.locale().name };
+        let closed = if current == Lang::Auto { CLOSED.max(ui.p.measure(auto, 13.0, 400) + 50.0) } else { CLOSED };
+        let width = closed + (342.0_f32.min(area.w - 92.0) - closed) * t;
+        let button = area.cut_right(width);
+        ui.p.fill(button, 12.0, c.well);
+        // Keep fractional coordinates for the moving labels inside the button.
+        let caption = rect(button.x, button.y + pad, button.w, CELL + GRID_GROWTH * t);
+        let title = tr("Language");
+        let title_box = rect(area.x, caption.cy() - 14.0, ui.p.measure(title, 13.5, 400) + 4.0, 28.0);
+        #[cfg(debug_assertions)]
+        if let Some(issues) = ui.p.shared().overflow.borrow_mut().as_mut() {
+            if title_box.right() + 17.0 > button.x {
+                issues.push(format!("{title:?} and globe overlap language picker"));
+            }
+        }
+        ui.p.moving_text(title, title_box, Ui::style(13.5, 400, c.text, Align::Left));
+        ui.p.icon(g::GLOBE, rect(title_box.right() + 3.0, title_box.cy() - 7.0, 14.0, 14.0), 13.0, c.dim);
+
+        let arrow = button.inset(14.0, 0.0).cut_right(12.0);
+        let travel = (t / 0.6).min(1.0);
+        let reveal = ((t - 0.60) / 0.35).clamp(0.0, 1.0);
+        ui.p.icon(g::DOWN, arrow, 10.0, c.dim.alpha(c.dim.a * (1.0 - t * 2.0).max(0.0)));
+        if !open {
+            ui.spot(button, name(current), 12.0, Act::Language(None)).detail = tr("Language").into();
+        }
+
+        // The original caption travels into the selected cell, including on reversal.
+        let mut grid = caption.inset(GAP, 0.0);
+        let height = (CELL + GAP) * t - GAP;
+        let mut choice = |lang, cell: Rect| {
+            let label = name(lang);
+            let selected = lang == current;
+            let highlighted = lang == st.closing_language.unwrap_or(current);
+            if open && reveal > 0.0 {
+                let spot = ui.spot(cell, label, 8.0, Act::Language(Some(lang)));
+                spot.role = Role::Radio(selected);
+                spot.grid_gap = GAP;
+            }
+            if !selected && reveal == 0.0 {
+                return;
+            }
+            if !highlighted && reveal > 0.0 {
+                ui.p.replace_fill(cell, 8.0, c.card);
+                ui.p.fill(cell, 8.0, c.well.alpha(c.well.a * (1.0 - reveal)));
+            }
+            // Change weight and contrast together, only on the accent.
+            let accent = if selected { ((t - 0.40) / 0.26).clamp(0.0, 1.0) } else { reveal };
+            let on_accent = highlighted && accent >= 0.5;
+            let weight = if on_accent { 600 } else { 400 };
+            let w = ui.p.measure(label, 13.0, weight);
+            #[cfg(debug_assertions)]
+            if let Some(issues) = ui.p.shared().overflow.borrow_mut().as_mut() {
+                let available = if open { cell.w } else { closed - 40.0 };
+                if w > available {
+                    issues.push(format!("{label:?} needs {w:.1}, has {available:.1}"));
+                }
+            }
+            let x = cell.cx() - w / 2.0;
+            let y = cell.cy();
+            let remaining = if selected { 1.0 - travel } else { 0.0 };
+            let dx = (button.right() - closed + 14.0 - x) * remaining;
+            let dy = (caption.y + CELL / 2.0 - y) * remaining;
+            // Keep the contrasting ink on its backdrop as the caption arrives.
+            if highlighted {
+                let backdrop = cell.offset(if lang == Lang::Auto { 0.0 } else { dx }, dy);
+                ui.p.fill(backdrop, 8.0, c.accent.alpha(c.accent.a * accent));
+            }
+            let (x, y) = (x + dx, y + dy);
+            let ink = if on_accent { c.on_accent } else { c.text };
+            let ink = if selected { ink } else { ink.alpha(ink.a * reveal) };
+            ui.p.moving_text(label, rect(x, y - 14.0, w + 4.0, 28.0), Ui::style(13.0, weight, ink, Align::Left));
+        };
+        for (i, row) in Lang::ALL[1..].chunks(COLUMNS).enumerate() {
+            let height = if i == 0 { CELL } else { height };
+            for (&lang, cell) in row.iter().zip(grid.cut_top(height).column_iter(COLUMNS, GAP)) {
+                choice(lang, cell);
+            }
+            grid.cut_top(GAP);
+        }
+        choice(Lang::Auto, grid);
     }
     fn toggle(&mut self, title: &str, sub: &str, on: bool, f: fn(&mut Config)) {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));
@@ -121,7 +254,8 @@ impl List<'_, '_, '_> {
     }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
         let w = items.iter().map(|i| self.ui.p.measure(i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
-        let w = (w * items.len() as f32).min((self.a.w - 32.0) * 0.62);
+        let available = self.a.w - 46.0 - self.ui.p.measure(title, 13.5, 400);
+        let w = (w * items.len() as f32).min(if sub.is_empty() { available.max(0.0) } else { (self.a.w - 32.0) * 0.62 });
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
         let v: Vec<_> = items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect();
@@ -165,6 +299,7 @@ macro_rules! picks {
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
+        Island::Tray => tr("Tray"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
@@ -184,11 +319,20 @@ fn rows(l: &mut List, p: Page) {
     match p {
         Page::General => {
             l.section(tr("Basics"));
-            l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl));
+            l.language();
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
-            l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12));
+            l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
+            l.pick(
+                tr("Auto-fold panels"),
+                tr("Folds an open panel after no mouse or keyboard activity"),
+                picks!(cfg.general.panel_timeout, general.panel_timeout; tr("Never") => 0, tr("1 s") => 1, tr("3 s") => 3, tr("5 s") => 5, tr("10 s") => 10),
+            );
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
+            l.section(tr("Date and time panel"));
+            l.note(tr("Opened by the clock and date in the bar"));
+            l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
+            l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
             l.section("Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
@@ -206,6 +350,11 @@ fn rows(l: &mut List, p: Page) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
+            l.pick(
+                tr("Shadow"),
+                tr("How dark the shadow under the bar is"),
+                picks!(cfg.look.shadow, look.shadow; tr("Off") => Shadow::Off, tr("Soft") => Shadow::Soft, tr("Normal") => Shadow::Normal, tr("Strong") => Shadow::Strong),
+            );
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
@@ -233,10 +382,21 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
+            l.pick(
+                tr("Network"),
+                tr("Stack download and upload to save space"),
+                picks!(cfg.bar.network_layout, bar.network_layout; tr("Side by side") => NetworkLayout::Row, tr("Stacked") => NetworkLayout::Stack),
+            );
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed()) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
+            l.button(
+                tr("Tray icons always shown"),
+                tr("Drag icons between the hidden and shown areas in the tray area"),
+                tr("Reset pinned icons"),
+                Act::Set(Rc::new(|c| c.bar.tray_pinned = None)),
+            );
             l.section(tr("Apps"));
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
@@ -248,11 +408,9 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
-            l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
-            l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
@@ -274,7 +432,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
-            l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
+            l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
             l.section("T3 Code");
@@ -296,7 +454,15 @@ fn rows(l: &mut List, p: Page) {
         Page::Keys => {
             l.section(tr("Taken over from Windows"));
             l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
+            l.toggle(tr("Win+B"), tr("Focus the tray area"), cfg.general.tray_hotkey, |c| c.general.tray_hotkey ^= true);
             l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
+            if cfg.general.alt_tab {
+                l.pick(
+                    tr("Switcher style"),
+                    "",
+                    picks!(cfg.general.switcher_style, general.switcher_style; tr("Grid") => SwitcherStyle::Grid, tr("List") => SwitcherStyle::List),
+                );
+            }
             l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
             l.toggle(
                 "Win+V",
@@ -329,7 +495,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Where the numbers come from"));
             match st.found.t3 {
                 Some(n) => {
-                    let sub = format!("{} {}", tr("Found:"), plural(n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]));
+                    let sub = format!("{} {}", tr("Found:"), plural(n as u64, tr("{} account with limits|{} accounts with limits")));
                     l.toggle("T3 Code", &sub, cfg.ai.t3, |c| c.ai.t3 ^= true)
                 }
                 None => {
@@ -346,7 +512,7 @@ fn rows(l: &mut List, p: Page) {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {
                     Some(0) => tr("No limits in there").to_string(),
-                    Some(n) => plural(*n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]),
+                    Some(n) => plural(*n as u64, tr("{} account with limits|{} accounts with limits")),
                     None => String::new(),
                 };
                 let gone = s.clone();

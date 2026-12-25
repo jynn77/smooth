@@ -10,25 +10,29 @@ pub struct Entry {
 }
 
 const DAYS: [&[&str]; 7] = [
-    &["monday", "mon", "poniedziałek", "poniedzialek", "pon"],
-    &["tuesday", "tue", "wtorek", "wt"],
-    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr"],
-    &["thursday", "thu", "czwartek", "czw"],
-    &["friday", "fri", "piątek", "piatek", "pt"],
-    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob"],
-    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd"],
+    &["週一", "周一", "月曜日", "월요일", "星期一", "monday", "mon", "poniedziałek", "poniedzialek", "pon"],
+    &["週二", "周二", "火曜日", "화요일", "星期二", "tuesday", "tue", "wtorek", "wt"],
+    &["週三", "周三", "水曜日", "수요일", "星期三", "wednesday", "wed", "środa", "środę", "sroda", "srode", "śr"],
+    &["週四", "周四", "木曜日", "목요일", "星期四", "thursday", "thu", "czwartek", "czw"],
+    &["週五", "周五", "金曜日", "금요일", "星期五", "friday", "fri", "piątek", "piatek", "pt"],
+    &["週六", "周六", "土曜日", "토요일", "星期六", "saturday", "sat", "sobota", "sobotę", "sobote", "sob"],
+    &["週日", "周日", "日曜日", "일요일", "星期日", "sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd"],
 ];
 
 fn time(tok: &str) -> Option<i64> {
     let t = tok.to_lowercase();
-    let (body, pm) = if let Some(b) = t.strip_suffix("pm") {
-        (b.to_string(), Some(true))
+    let prefix = [("上午", false), ("下午", true), ("午前", false), ("午後", true), ("오전", false), ("오후", true)];
+    let period = prefix.iter().find_map(|(label, pm)| t.strip_prefix(label).map(|body| (body, Some(*pm))));
+    let (body, pm) = if let Some(period) = period {
+        period
+    } else if let Some(b) = t.strip_suffix("pm") {
+        (b, Some(true))
     } else if let Some(b) = t.strip_suffix("am") {
-        (b.to_string(), Some(false))
+        (b, Some(false))
     } else {
-        (t, None)
+        (t.as_str(), None)
     };
-    let (h, m) = match body.split_once([':', '.']) {
+    let (h, m) = match body.split_once([':', '：', '.']) {
         Some((h, m)) if m.len() == 2 => (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?),
         Some(_) => return None,
         None if pm.is_some() => (body.parse().ok()?, 0),
@@ -53,8 +57,9 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
         let low = raw.trim_matches([',', ';']).to_lowercase();
         i += 1;
         if minutes.is_none() {
-            // "3 pm"
-            if let Some(next) = toks.get(i).map(|t| t.to_lowercase()).filter(|t| t == "pm" || t == "am") {
+            // A period may precede or follow the time: "오후 1:00", "3 pm".
+            let prefix = matches!(low.as_str(), "上午" | "下午" | "午前" | "午後" | "오전" | "오후");
+            if let Some(next) = toks.get(i).filter(|t| prefix || t.eq_ignore_ascii_case("pm") || t.eq_ignore_ascii_case("am")) {
                 if let Some(m) = time(&format!("{low}{next}")) {
                     minutes = Some(m);
                     i += 1;
@@ -70,9 +75,9 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
         }
         if day == today {
             let hit = match low.as_str() {
-                "today" | "dzisiaj" | "dziś" | "dzis" => Some(today),
-                "tomorrow" | "jutro" => Some(today.add(1)),
-                "pojutrze" => Some(today.add(2)),
+                "今日" | "오늘" | "今天" | "today" | "dzisiaj" | "dziś" | "dzis" => Some(today),
+                "明日" | "내일" | "明天" | "tomorrow" | "jutro" => Some(today.add(1)),
+                "明後日" | "모레" | "后天" | "後天" | "pojutrze" => Some(today.add(2)),
                 _ => DAYS.iter().position(|n| n.contains(&low.as_str())).map(|wd| {
                     let ahead = (wd as i64 - today.weekday() as i64).rem_euclid(7);
                     today.add(if ahead == 0 { 7 } else { ahead })
@@ -96,6 +101,22 @@ fn drop_joiner(words: &mut Vec<&str>) {
     }
 }
 
+/// Commands work independently of the selected display language.
+pub fn timer_command(query: &str) -> Option<i64> {
+    let query = query.trim();
+    for prefix in ["計時器", "计时器", "計時", "计时", "タイマー", "타이머"] {
+        if let Some(rest) = query.strip_prefix(prefix) {
+            return duration(rest);
+        }
+    }
+    let (command, rest) = query.split_once(char::is_whitespace)?;
+    if command.eq_ignore_ascii_case("timer") || command.eq_ignore_ascii_case("minutnik") {
+        duration(rest)
+    } else {
+        None
+    }
+}
+
 /// `25`, `10m`, `1h 30m`, `90s`, `1:30` → seconds.
 pub fn duration(text: &str) -> Option<i64> {
     let t = text.trim().to_lowercase();
@@ -113,9 +134,9 @@ pub fn duration(text: &str) -> Option<i64> {
             return Some(());
         }
         let k = match unit.as_str() {
-            "h" | "hr" | "hour" | "hours" | "godz" | "g" => 3600,
-            "m" | "min" | "mins" | "minutes" | "minut" => 60,
-            "s" | "sec" | "secs" | "sek" => 1,
+            "h" | "小时" | "時間" | "시간" | "小時" | "hr" | "hour" | "hours" | "godz" | "g" => 3600,
+            "m" | "min" | "分" | "分钟" | "분" | "分鐘" | "mins" | "minutes" | "minut" => 60,
+            "s" | "sec" | "秒" | "秒钟" | "초" | "秒鐘" | "secs" | "sek" => 1,
             _ => return None,
         };
         total = total.checked_add(num.parse::<i64>().ok()?.checked_mul(k)?)?;
@@ -151,11 +172,19 @@ mod tests {
         assert_eq!(p("Call Sam on Friday"), Some(("Call Sam".into(), t.add(1), None)));
         assert_eq!(p("Obiad w czwartek 12.00"), Some(("Obiad".into(), t.add(7), Some(720))));
         assert_eq!(p("Buy 2 tickets"), Some(("Buy 2 tickets".into(), t, None)));
+        assert_eq!(p("明天 午餐 13:00"), Some(("午餐".into(), t.add(1), Some(780))));
+        assert_eq!(p("明日 昼食 午後1：00"), Some(("昼食".into(), t.add(1), Some(780))));
+        assert_eq!(p("내일 점심 오후 1:00"), Some(("점심".into(), t.add(1), Some(780))));
+        assert_eq!(p("周五 午餐 下午1:00"), Some(("午餐".into(), t.add(1), Some(780))));
+        assert_eq!(p("週五 開會"), Some(("開會".into(), t.add(1), None)));
         assert_eq!(p("15:00"), None);
         assert_eq!(p("  "), None);
     }
     #[test]
     fn durations() {
+        for text in ["1小時30分鐘5秒", "1小时30分钟5秒", "1時間30分5秒", "1시간 30분 5초"] {
+            assert_eq!(duration(text), Some(5405), "{text}");
+        }
         for (s, v) in [("25", 1500), ("10m", 600), ("1h 30m", 5400), ("1h30", 0), ("90s", 90), ("1:30", 90), ("5 min", 300), ("0", 0), ("abc", 0), ("99999999999999999999h", 0)] {
             assert_eq!(duration(s).unwrap_or(0), v, "{s}");
         }

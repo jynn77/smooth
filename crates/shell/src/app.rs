@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -79,6 +79,8 @@ pub enum Tick {
     Trim,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
+    /// An open panel has been left alone long enough to fold back.
+    PanelIdle,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -183,6 +185,8 @@ pub struct App {
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
+    /// Owner process and its visible windows before a tray click, for the show/hide fallback.
+    pub tray_fallback: Option<(u32, Vec<(isize, bool, bool, bool)>)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
@@ -277,6 +281,7 @@ impl App {
             said: (String::new(), Instant::now()),
             failed: 0,
             tray_click: None,
+            tray_fallback: None,
             starting: vec![],
             switch_all: vec![],
             pasting: None,
@@ -335,6 +340,18 @@ impl App {
     pub fn waiting(&self, t: Tick) -> bool {
         self.timers.iter().any(|x| x.0 == t)
     }
+    /// Fold a panel back after a stretch with no pointer or keyboard activity.
+    /// Hover previews and urgent dialogs are left to their own timing.
+    pub fn arm_panel_idle(&mut self) {
+        self.cancel(Tick::PanelIdle);
+        let idle = if self.soft { 0 } else { self.st.cfg.general.panel_timeout };
+        let folds = self.shown.panel.as_ref().is_some_and(|p| {
+            !matches!(p.what, What::Code | What::Shot | What::Update | What::Switcher | What::Welcome(_) | What::Menu(_) | What::Tip(_) | What::Carried(_))
+        });
+        if idle > 0 && folds {
+            self.after(Tick::PanelIdle, idle as u64 * 1000);
+        }
+    }
 
     pub fn main_loop(&mut self) {
         while !self.quit {
@@ -381,13 +398,32 @@ impl App {
 
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let grid = &self.st.language_grid;
+        let moving = !grid.settled(now);
+        let expansion = grid.value(now);
+        // Skip imperceptible changes near rest, but always draw the exact endpoint.
+        let delta = (expansion - self.st.language_expansion).abs();
+        if delta > 0.0005 || (!moving && delta > 0.0) {
+            self.st.language_expansion = expansion;
+            // The rows move together. Recompute the scroll extent only at the endpoints.
+            if moving && self.dirty == 0 {
+                for screen in &mut self.screens {
+                    let _ = screen.with(&self.st, self.motion, Slot::Sheet, |cx, s| s.page.reflow(cx, &s.what));
+                }
+                self.check_focus();
+                crate::uia::publish(self);
+            } else {
+                self.dirty |= topic::EDIT;
+            }
+        }
         if self.dirty != 0 {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
         }
+        let mut next = moving.then(|| now + Duration::from_millis(8));
         let now = Instant::now();
-        let mut next = None::<Instant>;
         for s in &mut self.screens {
             if let Some(t) = s.tick(now) {
                 next = Some(next.map_or(t, |n| n.min(t)));
@@ -630,7 +666,17 @@ impl App {
                     util::give_back();
                 }
             }
-            Tick::TrayClick => self.tray_click = None,
+            Tick::TrayClick => {
+                self.tray_click = None;
+                if let Some((pid, before)) = self.tray_fallback.take() {
+                    wins::toggle_pid(pid, &before);
+                }
+            }
+            Tick::PanelIdle => {
+                if self.shown.panel.is_some() && !self.soft && matches!(self.grab, crate::input::Grab::None) {
+                    self.close(false);
+                }
+            }
         }
     }
 
@@ -1011,11 +1057,7 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
-            Lang::Auto => sys.polish,
-            Lang::En => false,
-            Lang::Pl => true,
-        });
+        smooth_core::i18n::set_language(cfg.general.language.resolve(sys.language));
         let dark = match cfg.look.theme {
             Theme::Dark => true,
             Theme::Light => false,
@@ -1119,6 +1161,7 @@ impl App {
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         keys::WIN.store(on && g.win_key, Relaxed);
+        keys::TRAY.store(on && g.win_key && g.tray_hotkey, Relaxed);
         keys::ALT_TAB.store(on && g.alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
@@ -1381,7 +1424,8 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
-            What::Weather | What::Quick(_) => Island::Status,
+            What::Weather | What::Quick(_) | What::Clock => Island::Status,
+            What::Tray => Island::Tray,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
@@ -1390,11 +1434,15 @@ impl App {
             s.island(island).or_else(|| s.island(Island::Pill))
         });
         let fresh = self.panel() != Some(&what);
+        if fresh {
+            self.st.language_grid.set(0.0);
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
         self.shown.tip = None;
         self.st.monitor = monitor;
+        self.arm_panel_idle();
         self.focus = None;
         self.set_field(None);
         if fresh || was {
@@ -1435,7 +1483,7 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
-            What::Home => {
+            What::Home | What::Clock => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
             }
@@ -1478,7 +1526,9 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.st.language_grid.set(0.0);
         self.close_menu();
+        self.cancel(Tick::PanelIdle);
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
         self.commit_field();
@@ -1762,7 +1812,7 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
-        if was.look != now.look || was.general.language != now.general.language {
+        if was.look != now.look {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
             }
@@ -1771,6 +1821,8 @@ impl App {
                 self.wallpaper();
             }
             self.after(Tick::Restyle, 25);
+        } else if was.general.language != now.general.language {
+            smooth_core::i18n::set_language(now.general.language.resolve(self.st.look.language));
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
@@ -1782,7 +1834,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.tray_hotkey, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -1819,6 +1871,7 @@ impl App {
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify {
             self.after(Tick::Restyle, 0);
         }
+        self.arm_panel_idle();
         self.dirty = topic::ALL;
     }
 
