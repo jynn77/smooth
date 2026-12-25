@@ -10,6 +10,43 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 > **State: 0.4, early.** It runs, and it is careful with your taskbar, but it has been used on very few computers so
 > far. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
+## 本地分支改动（`local`）
+
+本仓库是 [fursonek/smooth](https://github.com/fursonek/smooth) 的个人自用 fork，**未向上游提交 PR**。`local` 分支基于上游 0.4.1 + 上游多语言方案（PR #38），在其之上叠加下列改动；`upstream` 远端指向原仓库，便于后续 `git fetch upstream` 跟进上游功能。
+
+### 新增功能与交互
+
+- **托盘区胶囊（`Tray` island）**：接近 Windows 原生托盘逻辑。`<` 在最左侧用于收起/展开，**固定图标在右侧**；胶囊内分**上（隐藏）/下（显示）两个区域**，按住图标拖动即可在两区之间切换固定状态，也可拖动调整前后顺序，拖动时显示浮动图标与插入位置反馈；点击图标可让对应程序窗口显示/隐藏。胶囊与托盘弹窗均无 `X`、区域无底色，与全局面板风格一致。固定与排序保存在 `bar.tray_pinned` / `bar.tray_order`。
+- **日期/时间展开面板**：主面板（Home）中的计时器、专注与日历移至点击栏上日期/时间展开的独立面板；面板无 `X`，可通过再次点击对应胶囊、<kbd>Esc</kbd> / <kbd>Win</kbd> 或空闲自动收起。
+- **面板自动收起**：鼠标与键盘无操作达到设定时间后自动收起打开的面板，可选 `从不 / 1 s / 3 s / 5 s / 10 s`，默认 `5 s`（`general.panel_timeout`）。
+- **网速上下堆叠**：网速胶囊可切换「并排 / 上下堆叠」，堆叠模式节省横向空间（`bar.network_layout = "row" | "stack"`）。
+- **阴影浓度可选**：悬浮栏阴影可选 `关闭 / 柔和 / 正常 / 浓重`，默认由上游的浓重降为「柔和」（`look.shadow = "off" | "soft" | "normal" | "strong"`）。
+- **Alt+Tab 切换器样式**：在按键设置中新增「切换器样式」，`Grid` 为上游原网格，`List` 为仿 Windows 的横向列表，选中项高亮并围绕选中项滚动（`general.switcher_style`）。
+- **Win+B 独立开关**：按键设置中新增「Win+B → 聚焦托盘区」独立开关（`general.tray_hotkey`），接管时打开并聚焦托盘胶囊，而不是旧版快速设置里的托盘列表。
+- **语言沿用上游方案**：所有新增词条按上游 `smooth-i18n` 体系补入 `zh-cn / zh-tw / ja / ko / pl` 五个词表；`config.toml` 使用 `language = "zh-cn"`（不再使用旧本地方案的 `"zh"`）。
+
+### 修复的问题
+
+- **设置页底部 1px 横线**：`surface.rs` 中条带高度 `ceil` 与起点 `round` 不一致导致半透明卡片重复合成；改为按整数像素起点定位后消失。
+- **网速上下行数值相同**：`stats.rs` 改为通过 `GetIfTable2` 枚举真实硬件网卡（以太网 / PPP / 无线）并按累计流量取主网卡，排除 TUN/虚拟/环回接口的对称计数。
+- **时间与日期不在同一水平线**：`painter.rs` / `ui.rs` 引入共同基线对齐（`baseline_offset`、`aligned_text`），修正中文日期与数字时间的错位。
+
+### 新增配置项一览
+
+| 配置项 | 位置 | 取值 / 默认 | 说明 |
+|---|---|---|---|
+| `general.panel_timeout` | `[general]` | `0 / 1 / 3 / 5 / 10`，默认 `5` | 面板空闲自动收起秒数，`0` 为从不 |
+| `general.switcher_style` | `[general]` | `"grid"`（默认） / `"list"` | Alt+Tab 窗口切换器样式 |
+| `general.tray_hotkey` | `[general]` | `true`（默认） / `false` | Win+B 是否聚焦托盘胶囊 |
+| `look.shadow` | `[look]` | `"off"` / `"soft"`（默认） / `"normal"` / `"strong"` | 悬浮栏阴影浓度 |
+| `bar.network_layout` | `[bar]` | `"row"`（默认） / `"stack"` | 网速并排或上下堆叠 |
+| `bar.tray_pinned` | `[bar]` | `None` 或图标 ID 列表 | 托盘常驻图标 |
+| `bar.tray_order` | `[bar]` | `None` 或图标 ID 列表 | 托盘图标顺序 |
+
+### 更新注意
+
+本 fork 与上游最新 release 同为 `0.4.1`，程序内置的自动更新检查会下载**上游官方包**并覆盖本文件，导致上述定制改动全部丢失。自用部署时应保持 `updates = false`（设置 → 关于 → 关闭「查找新版本」），不要点击「立即更新」；跟进上游功能请使用 `git fetch upstream` 后手动合并，再重新编译部署。
+
 ## What it does
 
 **The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
@@ -65,7 +102,7 @@ and values for screen readers, and no movement when Windows is told to show no a
 | <kbd>Win</kbd> | Start and search |
 | <kbd>Win</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | that app on the bar; with <kbd>Shift</kbd> a new window |
 | <kbd>Win</kbd>+<kbd>A</kbd> | quick settings |
-| <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
+| <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu（本 fork 的 `local` 分支改为聚焦托盘胶囊，可单独关闭，见上文） |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
 | middle click on an app | new window |
