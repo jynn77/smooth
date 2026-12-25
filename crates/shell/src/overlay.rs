@@ -9,7 +9,7 @@ use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{Edge, Island, Shadow};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -48,7 +48,8 @@ pub struct Cargo {
 pub fn grows_from(w: &What) -> Option<Island> {
     match w {
         What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
-        What::Quick(_) => Some(Island::Status),
+        What::Quick(_) | What::Clock => Some(Island::Status),
+        What::Tray => Some(Island::Tray),
         _ => None,
     }
 }
@@ -222,10 +223,12 @@ impl Overlay {
         Ok(o)
     }
     fn shadow(st: &State) -> f32 {
-        if st.pal.dark {
-            1.0
-        } else {
-            0.55
+        let base = if st.pal.dark { 1.0 } else { 0.55 };
+        match st.cfg.look.shadow {
+            Shadow::Off => 0.0,
+            Shadow::Soft => base * 0.4,
+            Shadow::Normal => base,
+            Shadow::Strong => base * 1.35,
         }
     }
     /// Pixels of the window as units of the interface.

@@ -299,6 +299,7 @@ macro_rules! picks {
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
+        Island::Tray => tr("Tray"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
@@ -322,7 +323,16 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
+            l.pick(
+                tr("Auto-fold panels"),
+                tr("Folds an open panel after no mouse or keyboard activity"),
+                picks!(cfg.general.panel_timeout, general.panel_timeout; tr("Never") => 0, tr("1 s") => 1, tr("3 s") => 3, tr("5 s") => 5, tr("10 s") => 10),
+            );
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
+            l.section(tr("Date and time panel"));
+            l.note(tr("Opened by the clock and date in the bar"));
+            l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
+            l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
             l.section("Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
@@ -340,6 +350,11 @@ fn rows(l: &mut List, p: Page) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
+            l.pick(
+                tr("Shadow"),
+                tr("How dark the shadow under the bar is"),
+                picks!(cfg.look.shadow, look.shadow; tr("Off") => Shadow::Off, tr("Soft") => Shadow::Soft, tr("Normal") => Shadow::Normal, tr("Strong") => Shadow::Strong),
+            );
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
@@ -367,10 +382,21 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
+            l.pick(
+                tr("Network"),
+                tr("Stack download and upload to save space"),
+                picks!(cfg.bar.network_layout, bar.network_layout; tr("Side by side") => NetworkLayout::Row, tr("Stacked") => NetworkLayout::Stack),
+            );
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed()) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
+            l.button(
+                tr("Tray icons always shown"),
+                tr("Drag icons between the hidden and shown areas in the tray area"),
+                tr("Reset pinned icons"),
+                Act::Set(Rc::new(|c| c.bar.tray_pinned = None)),
+            );
             l.section(tr("Apps"));
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
@@ -382,11 +408,9 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
-            l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
-            l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
@@ -430,7 +454,15 @@ fn rows(l: &mut List, p: Page) {
         Page::Keys => {
             l.section(tr("Taken over from Windows"));
             l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
+            l.toggle(tr("Win+B"), tr("Focus the tray area"), cfg.general.tray_hotkey, |c| c.general.tray_hotkey ^= true);
             l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
+            if cfg.general.alt_tab {
+                l.pick(
+                    tr("Switcher style"),
+                    "",
+                    picks!(cfg.general.switcher_style, general.switcher_style; tr("Grid") => SwitcherStyle::Grid, tr("List") => SwitcherStyle::List),
+                );
+            }
             l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
             l.toggle(
                 "Win+V",

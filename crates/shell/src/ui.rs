@@ -207,6 +207,10 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn text(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
         self.p.text(s, r, Self::style(size, weight, color, Align::Left));
     }
+    /// Text sharing a baseline with other text of a different font or size.
+    pub fn text_based(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color, base: f32) {
+        self.p.aligned_text(s, r, Self::style(size, weight, color, Align::Left), base);
+    }
     pub fn center(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
         self.p.text(s, r, Self::style(size, weight, color, Align::Center));
     }

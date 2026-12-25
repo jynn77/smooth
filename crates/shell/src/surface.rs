@@ -108,7 +108,11 @@ impl Body {
             }
             let l = &self.strips[&i];
             if fresh || (split.is_some() && i == 1) {
-                l.visual.SetOffset(Vector3 { X: 0.0, Y: (y * k).round(), Z: 0.0 })?;
+                // Strips must tile at exact pixel boundaries: Layer::paint rounds each
+                // strip's height up, so a rounded offset would overlap the previous one
+                // by a pixel and double-composite translucent cards into a bright seam.
+                let top = if split.is_some() { (y * k).round() } else { i as f32 * (TILE * k).ceil() };
+                l.visual.SetOffset(Vector3 { X: 0.0, Y: top, Z: 0.0 })?;
             }
             if !fresh && !again && (split.is_none() || i != 0) {
                 continue;

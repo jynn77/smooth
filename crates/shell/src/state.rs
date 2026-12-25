@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    /// Date and time panel: timer and calendar.
+    Clock,
     Start,
     Code,
     /// What was copied, to choose from.
@@ -35,6 +37,8 @@ pub enum What {
     Update,
     Switcher,
     Quick(Quick),
+    /// Hidden notification-area icons, opened from the tray capsule.
+    Tray,
     Widget(Island),
     Weather,
     /// The windows of one app.
@@ -330,6 +334,17 @@ pub enum Pill {
     Idle,
 }
 
+/// An icon held while dragging the tray area or the capsule.
+#[derive(Clone, Copy)]
+pub struct TrayDrag {
+    pub icon: usize,
+    pub x: f32,
+    pub y: f32,
+    pub show: bool,
+    /// True when the drag started in the tray popup, false in the bar capsule.
+    pub popup: bool,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -380,6 +395,8 @@ pub struct State {
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
+    /// An icon held in the tray area: its index, pointer position in the popup, and target zone.
+    pub tray_drag: Option<TrayDrag>,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -465,6 +482,7 @@ impl State {
             shot: None,
             volume_until: None,
             tray: vec![],
+            tray_drag: None,
             weather: None,
             towns: vec![],
             events: vec![],

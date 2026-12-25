@@ -324,8 +324,14 @@ impl App {
 
             Act::Tray(i) => {
                 let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());
-                if !again {
+                if again {
+                    self.tray_fallback = None;
+                } else {
                     self.tray_click = Some((i, Instant::now()));
+                    self.tray_fallback = self.st.tray.get(i).map(|t| {
+                        let p = tray::owner_pid(t);
+                        (p, wins::pid_windows(p))
+                    });
                     self.later(Tick::TrayClick, tray::double_click_time().as_millis() as u64);
                 }
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });

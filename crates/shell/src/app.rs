@@ -79,6 +79,8 @@ pub enum Tick {
     Trim,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
+    /// An open panel has been left alone long enough to fold back.
+    PanelIdle,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -183,6 +185,8 @@ pub struct App {
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
+    /// Owner process and its visible windows before a tray click, for the show/hide fallback.
+    pub tray_fallback: Option<(u32, Vec<(isize, bool, bool, bool)>)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
@@ -277,6 +281,7 @@ impl App {
             said: (String::new(), Instant::now()),
             failed: 0,
             tray_click: None,
+            tray_fallback: None,
             starting: vec![],
             switch_all: vec![],
             pasting: None,
@@ -334,6 +339,18 @@ impl App {
     }
     pub fn waiting(&self, t: Tick) -> bool {
         self.timers.iter().any(|x| x.0 == t)
+    }
+    /// Fold a panel back after a stretch with no pointer or keyboard activity.
+    /// Hover previews and urgent dialogs are left to their own timing.
+    pub fn arm_panel_idle(&mut self) {
+        self.cancel(Tick::PanelIdle);
+        let idle = if self.soft { 0 } else { self.st.cfg.general.panel_timeout };
+        let folds = self.shown.panel.as_ref().is_some_and(|p| {
+            !matches!(p.what, What::Code | What::Shot | What::Update | What::Switcher | What::Welcome(_) | What::Menu(_) | What::Tip(_) | What::Carried(_))
+        });
+        if idle > 0 && folds {
+            self.after(Tick::PanelIdle, idle as u64 * 1000);
+        }
     }
 
     pub fn main_loop(&mut self) {
@@ -649,7 +666,17 @@ impl App {
                     util::give_back();
                 }
             }
-            Tick::TrayClick => self.tray_click = None,
+            Tick::TrayClick => {
+                self.tray_click = None;
+                if let Some((pid, before)) = self.tray_fallback.take() {
+                    wins::toggle_pid(pid, &before);
+                }
+            }
+            Tick::PanelIdle => {
+                if self.shown.panel.is_some() && !self.soft && matches!(self.grab, crate::input::Grab::None) {
+                    self.close(false);
+                }
+            }
         }
     }
 
@@ -1134,6 +1161,7 @@ impl App {
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         keys::WIN.store(on && g.win_key, Relaxed);
+        keys::TRAY.store(on && g.win_key && g.tray_hotkey, Relaxed);
         keys::ALT_TAB.store(on && g.alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
@@ -1396,7 +1424,8 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
-            What::Weather | What::Quick(_) => Island::Status,
+            What::Weather | What::Quick(_) | What::Clock => Island::Status,
+            What::Tray => Island::Tray,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
@@ -1413,6 +1442,7 @@ impl App {
         self.passing = None;
         self.shown.tip = None;
         self.st.monitor = monitor;
+        self.arm_panel_idle();
         self.focus = None;
         self.set_field(None);
         if fresh || was {
@@ -1453,7 +1483,7 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
-            What::Home => {
+            What::Home | What::Clock => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
             }
@@ -1498,6 +1528,7 @@ impl App {
     pub fn close(&mut self, back: bool) {
         self.st.language_grid.set(0.0);
         self.close_menu();
+        self.cancel(Tick::PanelIdle);
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
         self.commit_field();
@@ -1803,7 +1834,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.tray_hotkey, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -1840,6 +1871,7 @@ impl App {
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify {
             self.after(Tick::Restyle, 0);
         }
+        self.arm_panel_idle();
         self.dirty = topic::ALL;
     }
 

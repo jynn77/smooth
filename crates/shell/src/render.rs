@@ -118,7 +118,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "bar-stack" => {
+            st.cfg.bar.network_layout = smooth_core::config::NetworkLayout::Stack;
+            return Some(vec![]);
+        }
         "home" => What::Home,
+        "clock" => What::Clock,
+        "clock-month" => {
+            st.month = true;
+            What::Clock
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -177,9 +186,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
+        "switcher-list" => {
+            st.cfg.general.switcher_style = smooth_core::config::SwitcherStyle::List;
+            What::Switcher
+        }
         "windows" => What::Windows("Notes".into()),
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "tray" => What::Tray,
         "wifi" => What::Quick(Quick::Wifi),
         "bluetooth" => What::Quick(Quick::Bluetooth),
         "sound" => What::Quick(Quick::Sound),
@@ -482,7 +496,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
     cfg.general.language = smooth_core::i18n::language();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Network, Island::Status, Island::Tray, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -599,6 +613,20 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
     };
     st.wifi_ask = Some("Library".into());
+    st.tray = vec![
+        os::tray::Icon::sample(1, "Volume", false, (90, 160, 240)),
+        os::tray::Icon::sample(2, "Network", false, (120, 200, 130)),
+        os::tray::Icon::sample(3, "Battery", false, (230, 180, 90)),
+        os::tray::Icon::sample(4, "Clash Meta", false, (200, 110, 180)),
+        os::tray::Icon::sample(5, "WorkBuddy", true, (110, 120, 220)),
+        os::tray::Icon::sample(6, "Tailscale", true, (100, 180, 190)),
+        os::tray::Icon::sample(7, "OneDrive", true, (80, 150, 230)),
+    ];
+    for (i, t) in st.tray.iter().enumerate() {
+        if let Some(p) = &t.image {
+            st.icons.borrow_mut().insert(format!("tray:{i}"), Some(Bitmap::new(p.w, p.h, p.bgra.clone())));
+        }
+    }
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
     st.mode = Some(os::power::Mode::Balanced);

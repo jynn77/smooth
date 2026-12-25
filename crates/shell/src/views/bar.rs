@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, Island};
+use smooth_core::config::{Ai, Count, Detail, Island, NetworkLayout};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, short_date, tr};
@@ -90,6 +90,10 @@ fn detail(st: &State, i: Island) -> String {
         Island::Cpu => percent(s.cpu),
         Island::Disk => s.disks.first().map_or(String::new(), |d| format!("{}: {} {}", d.letter, bytes(d.free), tr("free"))),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
+        Island::Tray => {
+            let n = tray_fold(st).1.len();
+            (n > 0).then(|| format!("{}: {}", tr("Tray area"), n)).unwrap_or_default()
+        }
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
@@ -133,7 +137,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w(tr("Screen time")),
         Island::Wallpaper => w(tr("Wallpaper")),
-        Island::Status | Island::Apps => None,
+        Island::Status | Island::Tray | Island::Apps => None,
     }
 }
 
@@ -234,6 +238,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
+        Island::Tray => return tray(f, st),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -277,10 +282,19 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             });
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
-                f.text(&short_date(day), 13.0, 400, c.dim);
-                f.gap(7.0);
-                f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+            chunk(f, tr("Date and time"), now, Act::Toggle(What::Clock), &mut |f| {
+                let date = short_date(day);
+                let time = st.clock(minutes(st.now));
+                let dw = f.sh.measure(&date, 13.0, 400, None).0 + 7.0;
+                let tw = f.sh.measure(&time, 13.5, 600, None).0.max(f.sh.measure(&st.clock(20 * 60), 13.5, 600, None).0) + 1.0;
+                let x = f.x;
+                if let Some(ui) = f.ui.as_mut() {
+                    let base = ui.p.baseline_offset(&date, 13.0, 400).max(ui.p.baseline_offset(&time, 13.5, 600));
+                    let h = ui.p.area().h;
+                    ui.text_based(&date, rect(x, 0.0, dw, h), 13.0, 400, c.dim, base);
+                    ui.text_based(&time, rect(x + dw, 0.0, tw, h), 13.5, 600, c.text, base);
+                }
+                f.x = x + dw + tw;
             });
             f.gap(6.0);
             return;
@@ -320,6 +334,20 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.text(&bytes(d.free), 13.0, 600, c.text);
             f.gap(5.0);
             f.text(tr("free"), 12.5, 400, c.dim);
+        }
+        Island::Network if st.cfg.bar.network_layout == NetworkLayout::Stack => {
+            let down = speed(st.stats.down);
+            let up = speed(st.stats.up);
+            let w = f.sh.measure(&down, 12.0, 400, None).0
+                .max(f.sh.measure(&up, 12.0, 400, None).0)
+                .max(f.sh.measure("88.8 MB/s", 12.0, 400, None).0) + 20.0;
+            f.add(w, |ui, r| {
+                let x = r.x + 2.0;
+                ui.text("↓", rect(x, 2.0, 14.0, 17.0), 12.0, 600, c.accent);
+                ui.text(&down, rect(x + 16.0, 2.0, r.w - 18.0, 17.0), 12.0, 400, c.text);
+                ui.text("↑", rect(x, 21.0, 14.0, 17.0), 12.0, 600, c.accent);
+                ui.text(&up, rect(x + 16.0, 21.0, r.w - 18.0, 17.0), 12.0, 400, c.text);
+            });
         }
         Island::Network => {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
@@ -722,6 +750,200 @@ pub fn code(ui: &mut Ui) {
     let b = a.cut_bottom(38.0);
     let (gl, l) = if k.copied { (g::CHECK, tr("Copied")) } else { (g::COPY, tr("Copy")) };
     ui.button(b, Some(gl), l, if k.copied { Kind::Normal } else { Kind::Primary }, Act::CopyCode);
+}
+
+/// Notification-area icons in display order, skipping Windows' own system icons.
+/// `tray_order` overrides Windows' order once the user has dragged to rearrange them.
+pub(crate) fn tray_icons(st: &State) -> Vec<usize> {
+    let mut all: Vec<usize> = st.tray.iter().enumerate()
+        .filter(|(_, i)| !i.of_windows() && i.image.is_some())
+        .map(|(i, _)| i)
+        .collect();
+    if let Some(order) = &st.cfg.bar.tray_order {
+        let pos = |i: usize| order.iter().position(|k| *k == st.tray[i].key()).unwrap_or(usize::MAX);
+        all.sort_by_key(|&i| pos(i));
+    }
+    all
+}
+/// The icons pinned in the capsule and the rest, kept in the hidden area of the tray popup.
+pub(crate) fn tray_fold(st: &State) -> (Vec<usize>, Vec<usize>) {
+    let all = tray_icons(st);
+    match &st.cfg.bar.tray_pinned {
+        Some(keys) => {
+            let mut shown = vec![];
+            let mut hidden = vec![];
+            for i in all {
+                if keys.contains(&st.tray[i].key()) {
+                    shown.push(i);
+                } else {
+                    hidden.push(i);
+                }
+            }
+            (shown, hidden)
+        }
+        None => {
+            let n = 5.min(all.len());
+            (all[..n].to_vec(), all[n..].to_vec())
+        }
+    }
+}
+fn tray_tip(st: &State, i: usize) -> String {
+    let t = &st.tray[i];
+    if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") }
+}
+
+/// A capsule with a < button on the left and the pinned icons beside it.
+/// Every icon forwards the same clicks as the Windows notification area.
+fn tray(f: &mut Flow, st: &State) {
+    let c = f.c;
+    let h = f.h;
+    let (shown, rest) = tray_fold(st);
+    let drag = st.tray_drag.as_ref().filter(|d| !d.popup);
+    f.gap(6.0);
+    if shown.is_empty() && rest.is_empty() {
+        f.add(34.0, |ui, r| {
+            let q = r.center(24.0, 24.0);
+            ui.spot(q, tr("Tray"), 12.0, Act::Toggle(What::Tray)).tip = Some(tr("No icons in the background").into());
+            ui.p.icon(g::MORE, q, 14.0, c.dim);
+        });
+    } else {
+        f.add(28.0, |ui, r| {
+            let q = r.center(22.0, 22.0);
+            let label = tr("Tray area");
+            let s = ui.spot(q, label, 12.0, Act::Toggle(What::Tray));
+            s.tip = Some(if rest.is_empty() { label.into() } else { format!("{} · {}", label, rest.len()) });
+            ui.p.icon(g::LEFT, q, 11.0, c.dim);
+        });
+    }
+    for &i in &shown {
+        f.add(34.0, |ui, r| {
+            let q = r.center(26.0, 26.0);
+            let tip = tray_tip(st, i);
+            let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
+            s.alt = Act::TrayMenu(i);
+            s.tip = Some(tip);
+            s.drag = Some(format!("tray:{i}"));
+            if !drag.is_some_and(|d| d.icon == i) {
+                ui.picture(&IconRef::File(format!("tray:{i}")), q.center(18.0, 18.0));
+            }
+        });
+    }
+    f.gap(6.0);
+    if let Some(d) = drag {
+        f.add(0.0, |ui, _| {
+            // Mark the slot where the icon will land among the remaining shown icons.
+            let centers: Vec<f32> = shown.iter().enumerate()
+                .filter(|(_, &j)| j != d.icon)
+                .map(|(k, _)| 34.0 + 34.0 * k as f32 + 17.0)
+                .collect();
+            let at = centers.iter().filter(|&&cx| cx < d.x).count();
+            let line_x = if at < centers.len() {
+                centers[at] - 17.0
+            } else {
+                centers.last().map_or(34.0, |&cx| cx + 17.0)
+            };
+            ui.p.fill(rect(line_x - 1.0, 7.0, 2.0, h - 14.0), 1.0, c.accent);
+            // The icon under the pointer.
+            let q = rect(d.x - 15.0, d.y - 15.0, 30.0, 30.0);
+            ui.p.fill(q, 10.0, c.glow);
+            ui.p.stroke(q, 10.0, 1.0, c.accent);
+            ui.picture(&IconRef::File(format!("tray:{}", d.icon)), q.center(20.0, 20.0));
+        });
+    }
+}
+
+pub(crate) const TRAY_COLS: usize = 6;
+const TRAY_CELL: f32 = 44.0;
+const TRAY_HEAD: f32 = 30.0;
+const TRAY_PAD: f32 = 14.0;
+
+/// Where the hidden zone ends and the shown zone begins in the popup, in DIP from its top.
+pub(crate) fn tray_area_mid(st: &State) -> f32 {
+    let rows = tray_fold(st).1.len().div_ceil(TRAY_COLS).max(1) as f32;
+    52.0 + TRAY_HEAD + rows * TRAY_CELL + 3.0
+}
+
+pub fn tray_size(st: &State) -> (f32, f32) {
+    let (shown, hidden) = tray_fold(st);
+    let rows = |n: usize| n.div_ceil(TRAY_COLS).max(1) as f32;
+    (
+        TRAY_COLS as f32 * TRAY_CELL + TRAY_PAD * 2.0,
+        48.0 + 4.0 + TRAY_HEAD + rows(hidden.len()) * TRAY_CELL + 6.0 + TRAY_HEAD + rows(shown.len()) * TRAY_CELL + TRAY_PAD,
+    )
+}
+
+fn tray_zone_head(ui: &mut Ui, a: &mut Rect, title: &str, hint: &str, on: bool) {
+    let c = ui.c;
+    let head = a.cut_top(TRAY_HEAD);
+    ui.text(title, head.inset(12.0, 0.0), 12.0, 600, if on { c.accent } else { c.dim });
+    ui.right(hint, head.inset(TRAY_PAD, 0.0), 11.0, 400, c.faint);
+}
+
+fn tray_cell(ui: &mut Ui, i: usize, r: Rect, held: bool) {
+    let q = r.center(38.0, 38.0);
+    let tip = tray_tip(ui.st, i);
+    let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
+    s.alt = Act::TrayMenu(i);
+    s.tip = Some(tip);
+    s.drag = Some(format!("tray:{i}"));
+    if !held {
+        ui.picture(&IconRef::File(format!("tray:{i}")), q.center(20.0, 20.0));
+    }
+}
+
+/// The tray area opened by the < button: hidden icons above, always-shown icons below.
+/// Hold and drag an icon across the two zones to pin it to the bar or hide it again.
+pub fn tray_popup(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    let head = a.cut_top(48.0);
+    ui.text(tr("Tray area"), head.inset(14.0, 0.0), 14.0, 600, c.text);
+    a.cut_top(4.0);
+    let (shown, hidden) = tray_fold(st);
+    let drag = st.tray_drag.as_ref().filter(|d| d.popup);
+    let target = drag.map(|d| d.show);
+
+    // Upper zone: hidden icons.
+    let upper_h = TRAY_HEAD + hidden.len().div_ceil(TRAY_COLS).max(1) as f32 * TRAY_CELL;
+    let mut upper = a.cut_top(upper_h);
+    if target == Some(false) {
+        ui.p.stroke(upper, 10.0, 1.5, c.accent);
+    }
+    tray_zone_head(ui, &mut upper, tr("Hidden area"), tr("Drag down to show"), target == Some(false));
+    if hidden.is_empty() {
+        ui.text(tr("No icons in the tray area"), upper.inset(12.0, 0.0), 12.0, 400, c.dim);
+    }
+    for row in hidden.chunks(TRAY_COLS) {
+        for (i, r) in row.iter().zip(upper.cut_top(TRAY_CELL).columns(TRAY_COLS, 2.0)) {
+            tray_cell(ui, *i, r, drag.is_some_and(|d| d.icon == *i));
+        }
+    }
+    let gap = a.cut_top(6.0);
+    ui.p.fill(rect(gap.x + TRAY_PAD, gap.cy() - 0.5, gap.w - TRAY_PAD * 2.0, 1.0), 0.5, c.line);
+
+    // Lower zone: icons always shown in the capsule.
+    let lower_h = TRAY_HEAD + shown.len().div_ceil(TRAY_COLS).max(1) as f32 * TRAY_CELL;
+    let mut lower = a.cut_top(lower_h);
+    if target == Some(true) {
+        ui.p.stroke(lower, 10.0, 1.5, c.accent);
+    }
+    tray_zone_head(ui, &mut lower, tr("Shown area"), tr("Drag up to hide"), target == Some(true));
+    if shown.is_empty() {
+        ui.text(tr("No icons in the shown area"), lower.inset(12.0, 0.0), 12.0, 400, c.dim);
+    }
+    for row in shown.chunks(TRAY_COLS) {
+        for (i, r) in row.iter().zip(lower.cut_top(TRAY_CELL).columns(TRAY_COLS, 2.0)) {
+            tray_cell(ui, *i, r, drag.is_some_and(|d| d.icon == *i));
+        }
+    }
+
+    // The icon under the pointer while it is being held.
+    if let Some(d) = drag {
+        let q = rect(d.x - 19.0, d.y - 19.0, 38.0, 38.0);
+        ui.p.fill(q, 10.0, c.glow);
+        ui.p.stroke(q, 10.0, 1.0, c.accent);
+        ui.picture(&IconRef::File(format!("tray:{}", d.icon)), q.center(22.0, 22.0));
+    }
 }
 
 #[cfg(test)]

@@ -223,6 +223,17 @@ fn v2(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
 }
 
+/// Offset from the centre of a centred single-line layout to its baseline.
+unsafe fn line_offset(l: &IDWriteTextLayout) -> f32 {
+    let mut lines = [DWRITE_LINE_METRICS::default(); 1];
+    let mut n = 0u32;
+    if l.GetLineMetrics(Some(&mut lines), &mut n).is_ok() && n > 0 {
+        lines[0].baseline - lines[0].height / 2.0
+    } else {
+        0.0
+    }
+}
+
 impl<'a> Painter<'a> {
     pub(crate) fn new(dc: &'a ID2D1DeviceContext, gfx: &'a Gfx, base: Matrix3x2, scale: f32, size: (f32, f32)) -> Self {
         unsafe {
@@ -429,6 +440,29 @@ impl<'a> Painter<'a> {
         unsafe { self.dc.DrawBitmap(image, Some(&to), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
     }
 
+    /// Distance from the vertical centre of a text box to its baseline.
+    /// Different fonts and sizes have different line metrics, so two pieces of
+    /// text centred in the same box do not necessarily sit on one line.
+    pub fn baseline_offset(&self, s: &str, size: f32, weight: u16) -> f32 {
+        let Ok(l) = self.gfx.shared.layout(s, size, weight, None) else { return 0.0 };
+        unsafe { line_offset(&l) }
+    }
+    /// Draw text whose baseline sits at `a.cy() + base`, aligning different fonts on one line.
+    pub fn aligned_text(&self, s: &str, a: Rect, t: TextStyle, base: f32) {
+        if s.is_empty() || a.w <= 0.0 || !self.sees(a) {
+            return;
+        }
+        let Some(b) = self.brush(t.color) else { return };
+        unsafe {
+            let sh = &self.gfx.shared;
+            let Ok(f) = sh.format(t.size, t.weight, t.align, t.wrap, false) else { return };
+            let utf: Vec<u16> = s.encode_utf16().collect();
+            let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
+            let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+            let y = a.y + base - line_offset(&l);
+            self.dc.DrawTextLayout(v2(a.x, y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.gfx.shared.measure(s, size, weight, None).0
     }

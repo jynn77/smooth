@@ -67,6 +67,9 @@ macro_rules! languages {
 include!("../locales.rs");
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(Shadow { Off, Soft, Normal, Strong });
+choice!(NetworkLayout { Row, Stack });
+choice!(SwitcherStyle { Grid, List });
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -103,6 +106,7 @@ impl Engine {
 #[serde(rename_all = "kebab-case")]
 pub enum Island {
     Status,
+    Tray,
     Pill,
     Apps,
     Memory,
@@ -117,7 +121,7 @@ pub enum Island {
 
 impl Island {
     pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper];
+        &[Island::Status, Island::Tray, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -147,12 +151,18 @@ pub struct General {
     pub size: Size,
     pub replace_taskbar: bool,
     pub win_key: bool,
+    /// Win+B focuses our tray area instead of the Windows notification area.
+    pub tray_hotkey: bool,
     pub alt_tab: bool,
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
     pub clock: Clock,
     pub week_starts_monday: bool,
+    /// Layout of the Alt+Tab window switcher.
+    pub switcher_style: SwitcherStyle,
+    /// Seconds without input before an open panel folds back; 0 keeps it open.
+    pub panel_timeout: u32,
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
@@ -170,6 +180,7 @@ pub struct Look {
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
+    pub shadow: Shadow,
     pub marquee: bool,
     pub album_colour: bool,
 }
@@ -185,11 +196,17 @@ pub struct Bar {
     pub reserve_space: bool,
     pub magnify: bool,
     pub labels: bool,
+    /// Whether the network island puts download above upload instead of side by side.
+    pub network_layout: NetworkLayout,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
+    /// Icons pinned to the tray capsule; `None` keeps the first few in Windows order.
+    pub tray_pinned: Option<Vec<String>>,
+    /// Explicit order of tray icons: pinned ones first, then the rest in the tray area.
+    pub tray_order: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -273,11 +290,14 @@ impl Default for General {
             size: Size::Normal,
             replace_taskbar: true,
             win_key: true,
+            tray_hotkey: true,
             alt_tab: true,
             media_keys: true,
             clips_key: true,
             clock: Clock::Auto,
             week_starts_monday: true,
+            switcher_style: SwitcherStyle::Grid,
+            panel_timeout: 5,
             welcomed: false,
             updates: true,
         }
@@ -293,6 +313,7 @@ impl Default for Look {
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
+            shadow: Shadow::Soft,
             marquee: true,
             album_colour: true,
         }
@@ -303,16 +324,19 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Disk, Memory, Cpu, Status, Tray, Pill, Apps, Ai],
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
             magnify: true,
             labels: true,
+            network_layout: NetworkLayout::Row,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            tray_pinned: None,
+            tray_order: None,
         }
     }
 }
