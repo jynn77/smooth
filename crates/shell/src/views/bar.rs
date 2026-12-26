@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, Island, NetworkLayout};
+use smooth_core::config::{Ai, Count, Detail, DiskShows, Island, NetworkLayout};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, short_date, tr};
@@ -14,7 +14,6 @@ use smooth_core::{rect, Rect};
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
-const ICON: f32 = 26.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
 /// The picture of a screenshot in the pill.
@@ -61,7 +60,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
-fn pill_height(st: &State) -> f32 {
+pub fn pill_height(st: &State) -> f32 {
     match st.pill() {
         Pill::Toast => 62.0,
         _ => PILL_H,
@@ -88,7 +87,10 @@ fn detail(st: &State, i: Island) -> String {
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
-        Island::Disk => s.disks.first().map_or(String::new(), |d| format!("{}: {} {}", d.letter, bytes(d.free), tr("free"))),
+        Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
+            DiskShows::Free => format!("{}: {} {}", d.letter, bytes(d.free), tr("free")),
+            DiskShows::Activity => format!("{}: {} {}", d.letter, percent(d.busy), tr("active")),
+        }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Tray => {
             let n = tray_fold(st).1.len();
@@ -238,7 +240,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
-        Island::Tray => return tray(f, st),
+        Island::Tray => return tray(f, st, ctx),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -328,12 +330,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         }
         Island::Disk => {
             let d = st.stats.disks.first().cloned().unwrap_or_default();
-            let v = if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 };
-            gauge(f, v, g::DISK);
-            f.gap(8.0);
-            f.text(&bytes(d.free), 13.0, 600, c.text);
-            f.gap(5.0);
-            f.text(tr("free"), 12.5, 400, c.dim);
+            match st.cfg.bar.disk {
+                DiskShows::Free => {
+                    let v = if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 };
+                    gauge(f, v, g::DISK);
+                    f.gap(8.0);
+                    f.text(&bytes(d.free), 13.0, 600, c.text);
+                    f.gap(5.0);
+                    f.text(tr("free"), 12.5, 400, c.dim);
+                }
+                DiskShows::Activity => {
+                    gauge(f, d.busy, g::DISK);
+                    f.gap(8.0);
+                    f.sized(&percent(d.busy), "88%", 13.0, 600, c.text);
+                }
+            }
         }
         Island::Network if st.cfg.bar.network_layout == NetworkLayout::Stack => {
             let down = speed(st.stats.down);
@@ -441,16 +452,18 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
+    let icon = st.cfg.bar.icon_size;
     f.gap(5.0);
     f.add(SLOT, |ui, r| {
         let a = r.center(36.0, 32.0);
-        ui.out.sprites.push(Sprite { key: START.into(), r: a.center(ICON, ICON), draw: Drawn::Mark, magnify: true });
+        ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
-    let n = st.tasks.len().min(ctx.apps);
-    for t in &st.tasks[..n] {
+    let tasks = st.tasks_on(ctx.monitor);
+    let n = tasks.len().min(ctx.apps);
+    for t in &tasks[..n] {
         f.add(SLOT, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
@@ -461,7 +474,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
-            let icon = rect(r.cx() - ICON / 2.0, r.cy() - ICON / 2.0 - 1.0, ICON, ICON);
+            let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
@@ -487,9 +500,9 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             }
         });
     }
-    if n < st.tasks.len() {
+    if n < tasks.len() {
         f.add(SLOT, |ui, r| {
-            let alert = st.tasks[n..].iter().any(|t| st.alert(t));
+            let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });
@@ -760,7 +773,7 @@ pub(crate) fn tray_icons(st: &State) -> Vec<usize> {
         .map(|(i, _)| i)
         .collect();
     if let Some(order) = &st.cfg.bar.tray_order {
-        let pos = |i: usize| order.iter().position(|k| *k == st.tray[i].key()).unwrap_or(usize::MAX);
+        let pos = |i: usize| order.iter().position(|k| *k == st.tray[i].pin_key).unwrap_or(usize::MAX);
         all.sort_by_key(|&i| pos(i));
     }
     all
@@ -768,23 +781,21 @@ pub(crate) fn tray_icons(st: &State) -> Vec<usize> {
 /// The icons pinned in the capsule and the rest, kept in the hidden area of the tray popup.
 pub(crate) fn tray_fold(st: &State) -> (Vec<usize>, Vec<usize>) {
     let all = tray_icons(st);
-    match &st.cfg.bar.tray_pinned {
-        Some(keys) => {
-            let mut shown = vec![];
-            let mut hidden = vec![];
-            for i in all {
-                if keys.contains(&st.tray[i].key()) {
-                    shown.push(i);
-                } else {
-                    hidden.push(i);
-                }
+    let pins = &st.cfg.bar.tray_pins;
+    if pins.is_empty() {
+        let n = 5.min(all.len());
+        (all[..n].to_vec(), all[n..].to_vec())
+    } else {
+        let mut shown = vec![];
+        let mut hidden = vec![];
+        for i in all {
+            if pins.contains(&st.tray[i].pin_key) {
+                shown.push(i);
+            } else {
+                hidden.push(i);
             }
-            (shown, hidden)
         }
-        None => {
-            let n = 5.min(all.len());
-            (all[..n].to_vec(), all[n..].to_vec())
-        }
+        (shown, hidden)
     }
 }
 fn tray_tip(st: &State, i: usize) -> String {
@@ -794,11 +805,14 @@ fn tray_tip(st: &State, i: usize) -> String {
 
 /// A capsule with a < button on the left and the pinned icons beside it.
 /// Every icon forwards the same clicks as the Windows notification area.
-fn tray(f: &mut Flow, st: &State) {
+fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
     let h = f.h;
     let (shown, rest) = tray_fold(st);
     let drag = st.tray_drag.as_ref().filter(|d| !d.popup);
+    // Never let a long list of pinned icons push the other islands away.
+    let slots = ((ctx.w * 0.18 / 34.0) as usize).max(2);
+    let visible = if shown.len() > slots { slots - 1 } else { shown.len() };
     f.gap(6.0);
     if shown.is_empty() && rest.is_empty() {
         f.add(34.0, |ui, r| {
@@ -815,7 +829,7 @@ fn tray(f: &mut Flow, st: &State) {
             ui.p.icon(g::LEFT, q, 11.0, c.dim);
         });
     }
-    for &i in &shown {
+    for &i in shown.iter().take(visible) {
         f.add(34.0, |ui, r| {
             let q = r.center(26.0, 26.0);
             let tip = tray_tip(st, i);
@@ -826,6 +840,13 @@ fn tray(f: &mut Flow, st: &State) {
             if !drag.is_some_and(|d| d.icon == i) {
                 ui.picture(&IconRef::File(format!("tray:{i}")), q.center(18.0, 18.0));
             }
+        });
+    }
+    if visible < shown.len() {
+        f.add(34.0, |ui, r| {
+            let q = r.center(26.0, 26.0);
+            ui.center(&format!("+{}", shown.len() - visible), q, 12.0, 600, c.dim);
+            ui.spot(q, tr("In the background"), 11.0, Act::Toggle(What::Tray));
         });
     }
     f.gap(6.0);

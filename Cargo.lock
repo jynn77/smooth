@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-compose"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "smooth-motion",
  "smooth-shapes",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-core"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-i18n"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "proc-macro2",
  "syn 2.0.119",
@@ -145,11 +145,11 @@ dependencies = [
 
 [[package]]
 name = "smooth-motion"
-version = "0.4.1"
+version = "0.5.0"
 
 [[package]]
 name = "smooth-platform"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "smooth-core",
  "windows",
@@ -159,14 +159,14 @@ dependencies = [
 
 [[package]]
 name = "smooth-shapes"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "smooth-shell"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "serde_json",
  "smooth-compose",
