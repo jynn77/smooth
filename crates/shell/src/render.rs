@@ -229,8 +229,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     st.code = None;
                     return Some(vec![]);
                 }
-                "tray-quick" => What::Quick(Quick::Main),
-                _ => What::Quick(Quick::Tray),
+                _ => What::Tray,
             }
         }
         "wifi" => What::Quick(Quick::Wifi),

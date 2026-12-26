@@ -401,7 +401,7 @@ fn rows(l: &mut List, p: Page) {
                 tr("Stack download and upload to save space"),
                 picks!(cfg.bar.network_layout, bar.network_layout; tr("Side by side") => NetworkLayout::Row, tr("Stacked") => NetworkLayout::Stack),
             );
-            l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            l.button(tr("Tray icons"), tr("Drag icons between the hidden and shown areas in the tray area"), tr("Open"), Act::Toggle(What::Tray));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
