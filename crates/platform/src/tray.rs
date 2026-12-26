@@ -337,8 +337,14 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32) {
         GetWindowThreadProcessId(hwnd(i.hwnd), Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid);
         let modern = i.version >= 4;
+        // Version 4 apps read the icon id and message from wParam and the pointer
+        // position from lParam, both packed as the native POINTS layout.
         let send = |msg: u32| {
-            let (w, l) = if modern { (((y as u16 as usize) << 16) | x as u16 as usize, ((i.uid << 16) | msg) as isize) } else { (i.uid as usize, msg as isize) };
+            let (w, l) = if modern {
+                (((i.uid as usize) << 16) | msg as usize, (((y as u16 as usize) << 16) | x as u16 as usize) as isize)
+            } else {
+                (i.uid as usize, msg as isize)
+            };
             let _ = SendNotifyMessageW(hwnd(i.hwnd), i.callback, WPARAM(w), LPARAM(l));
         };
         send(WM_MOUSEMOVE);
