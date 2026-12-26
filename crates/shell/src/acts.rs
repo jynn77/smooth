@@ -329,14 +329,11 @@ impl App {
             }
 
             Act::Tray(i) => {
-                // Taskbar-button behaviour: windows that exist toggle at once; with nothing
-                // to show, the click is forwarded so the program can bring its own window up.
+                // Taskbar-button behaviour: windows that exist toggle at once; when there is
+                // nothing to toggle, the click is forwarded so the program can act on it.
                 if let Some(t) = self.st.tray.get(i) {
-                    let p = tray::owner_pid(t);
-                    if wins::pid_windows(p).is_empty() {
+                    if !wins::toggle_owner(tray::owner_pid(t)) {
                         self.tray_icon(i, at, tray::Click::Left);
-                    } else {
-                        wins::toggle_owner(p);
                     }
                 }
             }

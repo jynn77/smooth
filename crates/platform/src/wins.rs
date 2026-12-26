@@ -212,15 +212,20 @@ pub fn pid_windows(target: u32) -> Vec<(isize, bool, bool, bool)> {
     unsafe { let _ = EnumWindows(Some(each), LPARAM(&mut a as *mut Arg as isize)); }
     a.out
 }
-/// Behave like a taskbar button for the program: minimize its windows, or bring them back.
-pub fn toggle_owner(target: u32) {
-    let now = pid_windows(target);
+/// Behave like a taskbar button for the program: minimize its windows, or bring them
+/// back. False when there is nothing to toggle, so the caller can pass the click on.
+pub fn toggle_owner(target: u32) -> bool {
+    let now: Vec<_> = pid_windows(target).into_iter().filter(|&(h, ..)| !cloaked(hwnd(h))).collect();
     if now.iter().any(|&(_, _, iconic, main)| main && !iconic) {
         for &(h, _, _, main) in &now {
             if main { let _ = unsafe { ShowWindowAsync(hwnd(h), SW_MINIMIZE) }; }
         }
+        true
     } else if let Some(&(h, ..)) = now.iter().find(|&w| w.3) {
         activate(h);
+        true
+    } else {
+        false
     }
 }
 /// Let whoever wants to come to the front, as far as this is ours to give.
