@@ -329,14 +329,16 @@ impl App {
             }
 
             Act::Tray(i) => {
-                // The capsule sends single clicks only: forward it at once, and hide the
-                // window ourselves if the owner does not answer.
-                self.tray_fallback = self.st.tray.get(i).map(|t| {
+                // Taskbar-button behaviour: windows that exist toggle at once; with nothing
+                // to show, the click is forwarded so the program can bring its own window up.
+                if let Some(t) = self.st.tray.get(i) {
                     let p = tray::owner_pid(t);
-                    (p, wins::pid_windows(p), wins::foreground())
-                });
-                self.later(Tick::TrayFallback, 200);
-                self.tray_icon(i, at, tray::Click::Left);
+                    if wins::pid_windows(p).is_empty() {
+                        self.tray_icon(i, at, tray::Click::Left);
+                    } else {
+                        wins::toggle_owner(p);
+                    }
+                }
             }
             Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
 
