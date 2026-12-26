@@ -79,8 +79,8 @@ pub enum Tick {
     Restyle,
     Display,
     Trim,
-    /// The second click of a double click on a tray icon did not come.
-    TrayClick,
+    /// A tray click whose owner has not answered on its own; hide or raise its window.
+    TrayFallback,
     /// An open panel has been left alone long enough to fold back.
     PanelIdle,
     /// Give a tray app time to take focus or finish exiting.
@@ -200,9 +200,8 @@ pub struct App {
     said: (String, Instant),
     /// How many times in a row the screens could not be set up.
     failed: u32,
-    pub tray_click: Option<(usize, Instant)>,
-    /// Owner process and its visible windows before a tray click, for the show/hide fallback.
-    pub tray_fallback: Option<(u32, Vec<(isize, bool, bool, bool)>)>,
+    /// Owner process, its visible windows and the foreground window before a tray click, for the show/hide fallback.
+    pub tray_fallback: Option<(u32, Vec<(isize, bool, bool, bool)>, isize)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
@@ -300,7 +299,6 @@ impl App {
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
-            tray_click: None,
             tray_fallback: None,
             starting: vec![],
             switch_all: vec![],
@@ -695,10 +693,9 @@ impl App {
                     util::give_back();
                 }
             }
-            Tick::TrayClick => {
-                self.tray_click = None;
-                if let Some((pid, before)) = self.tray_fallback.take() {
-                    wins::toggle_pid(pid, &before);
+            Tick::TrayFallback => {
+                if let Some((pid, before, fg)) = self.tray_fallback.take() {
+                    wins::toggle_pid(pid, &before, fg);
                 }
             }
             Tick::PanelIdle => {

@@ -329,18 +329,14 @@ impl App {
             }
 
             Act::Tray(i) => {
-                let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());
-                if again {
-                    self.tray_fallback = None;
-                } else {
-                    self.tray_click = Some((i, Instant::now()));
-                    self.tray_fallback = self.st.tray.get(i).map(|t| {
-                        let p = tray::owner_pid(t);
-                        (p, wins::pid_windows(p))
-                    });
-                    self.later(Tick::TrayClick, tray::double_click_time().as_millis() as u64);
-                }
-                self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
+                // The capsule sends single clicks only: forward it at once, and hide the
+                // window ourselves if the owner does not answer.
+                self.tray_fallback = self.st.tray.get(i).map(|t| {
+                    let p = tray::owner_pid(t);
+                    (p, wins::pid_windows(p), wins::foreground())
+                });
+                self.later(Tick::TrayFallback, 200);
+                self.tray_icon(i, at, tray::Click::Left);
             }
             Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
 

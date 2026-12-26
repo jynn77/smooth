@@ -213,9 +213,18 @@ pub fn pid_windows(target: u32) -> Vec<(isize, bool, bool, bool)> {
     a.out
 }
 /// Show or hide the program's main window when the native tray click did nothing.
-pub fn toggle_pid(target: u32, before: &[(isize, bool, bool, bool)]) {
+/// `fg` is the foreground window before the click: an app that has brought a window of
+/// its own to the front, or hidden one, has answered the click and is left alone.
+pub fn toggle_pid(target: u32, before: &[(isize, bool, bool, bool)], fg: isize) {
     let now = pid_windows(target);
     if now.iter().any(|w| !before.contains(w)) {
+        return;
+    }
+    if now.len() < before.len() {
+        return;
+    }
+    let cur = unsafe { id(GetForegroundWindow()) };
+    if cur != 0 && cur != fg && pid(hwnd(cur)) == target {
         return;
     }
     if before.iter().any(|(_, _, iconic, main)| *main && !iconic) {
